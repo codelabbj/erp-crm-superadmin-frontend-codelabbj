@@ -188,6 +188,7 @@ export function ProspectionPage() {
     mutationFn: async () => {
       let sent = 0;
       const failed: string[] = [];
+      let refused = 0;
       let afterId = 0;
       let remaining = readyCount;
       let interrupted = "";
@@ -197,13 +198,15 @@ export function ProspectionPage() {
           const batch = await adminApi.sendProspectionReadyBatch(afterId);
           const errors = batch.results.filter((row) => row.status !== "envoyé");
           sent += batch.results.length - errors.length;
-          failed.push(...errors.map((row) => `${row.nom_cabinet} (${row.status})`));
+          failed.push(...errors.map((row) => `${row.nom_cabinet} — ${row.status.replace(/^erreur: /, "")}`));
+          refused += errors.filter((row) => row.address_refused).length;
           afterId = batch.last_id;
           remaining = batch.remaining;
           const done = sent + failed.length;
           setBulkProgress({ done, total: done + remaining });
           // Tout un lot en échec : la boîte d'envoi est probablement en panne, inutile d'insister.
-          if (remaining > 0 && errors.length > 1 && errors.length === batch.results.length) {
+          const outages = errors.filter((row) => !row.address_refused);
+          if (remaining > 0 && outages.length > 1 && outages.length === batch.results.length) {
             interrupted = "Envoi interrompu : plusieurs échecs de suite.";
             break;
           }
@@ -212,12 +215,18 @@ export function ProspectionPage() {
           break;
         }
       }
-      return { sent, failed, interrupted };
+      return { sent, failed, refused, interrupted };
     },
-    onSuccess: ({ sent, failed, interrupted }) => {
+    onSuccess: ({ sent, failed, refused, interrupted }) => {
       setPageInfo(sent > 0 ? `${sent} email${sent > 1 ? "s" : ""} envoyé${sent > 1 ? "s" : ""}.` : "");
       setPageError(
-        [interrupted, failed.length ? `Non envoyés : ${failed.join(" ; ")}` : ""].filter(Boolean).join(" "),
+        [
+          interrupted,
+          failed.length ? `Non envoyés (${failed.length}) :\n${failed.join("\n")}` : "",
+          refused ? `Adresses refusées : ${refused}, à corriger dans « Email à vérifier ».` : "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
       );
     },
     onSettled: async () => {
@@ -349,7 +358,7 @@ export function ProspectionPage() {
         ))}
       </div>
 
-      {pageError ? <p className="text-xs text-red-700">{pageError}</p> : null}
+      {pageError ? <p className="whitespace-pre-line text-xs text-red-700">{pageError}</p> : null}
       {pageInfo ? <p className="text-xs text-emerald-700">{pageInfo}</p> : null}
 
       <FilterBar>
@@ -430,6 +439,11 @@ export function ProspectionPage() {
           cabinet={selected}
           autoRelances={autoRelances}
           sendLocked={bulkSend.isPending}
+          onSendFailed={async (message) => {
+            setPageInfo("");
+            setPageError(message);
+            await refresh();
+          }}
           onSaved={async (updated) => {
             if (
               (statut === "email_manquant" || statut === "email_a_verifier" || statut === "pret") &&
@@ -637,18 +651,20 @@ function CabinetDetail({
   cabinet,
   autoRelances,
   sendLocked,
+  onSendFailed,
   onSaved,
 }: {
   cabinet: ProspectionCabinet | null;
   autoRelances: boolean;
   /** Envoi groupé en cours : la fiche affichée peut être périmée. */
   sendLocked: boolean;
+  /** Le statut a pu changer (adresse refusée) : la page affiche l'erreur et recharge. */
+  onSendFailed: (message: string) => Promise<void>;
   onSaved: (updated: ProspectionCabinet) => Promise<void>;
 }) {
   const [email, setEmail] = useState("");
   const [notes, setNotes] = useState("");
   const [statut, setStatut] = useState("");
-  const [sendError, setSendError] = useState("");
   const { ask, close, renderDialog } = useConfirmDialog();
 
   useEffect(() => {
@@ -656,7 +672,6 @@ function CabinetDetail({
     setEmail(cabinet.email);
     setNotes(cabinet.notes);
     setStatut(cabinet.statut);
-    setSendError("");
   }, [cabinet]);
 
   const pendingEmail = statut === "email_manquant" || statut === "email_a_verifier";
@@ -697,12 +712,14 @@ function CabinetDetail({
     },
     onSuccess: (updated) => {
       close();
-      setSendError("");
       setStatut(updated.statut);
       setEmail(updated.email);
       void onSaved(updated);
     },
-    onError: (err: unknown) => setSendError(getErrorMessage(err)),
+    onError: (err: unknown) => {
+      close();
+      void onSendFailed(getErrorMessage(err));
+    },
   });
 
   if (!cabinet) {
@@ -873,7 +890,6 @@ function CabinetDetail({
         <p className="text-xs text-amber-800">Indiquez un email valide (ex. contact@cabinet.com) pour débloquer l’envoi.</p>
       ) : null}
       {mutation.isError ? <p className="text-xs text-red-700">Impossible d’enregistrer.</p> : null}
-      {sendError ? <p className="text-xs text-red-700">{sendError}</p> : null}
       {sendMutation.isSuccess ? <p className="text-xs text-emerald-700">Email envoyé. Le statut a été mis à jour.</p> : null}
 
       <div>

@@ -2112,7 +2112,7 @@ export interface ProspectionAutomation {
 }
 
 export interface ProspectionSendReadyBatch {
-  results: { id: number; nom_cabinet: string; status: string }[];
+  results: { id: number; nom_cabinet: string; status: string; address_refused?: boolean }[];
   last_id: number;
   remaining: number;
 }
