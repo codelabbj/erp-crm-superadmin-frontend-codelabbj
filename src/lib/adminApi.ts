@@ -1900,6 +1900,20 @@ export const adminApi = {
       )
     ).data,
 
+  sendProspectionReadyBatch: async (afterId: number) =>
+    (
+      await api.post<ProspectionSendReadyBatch>("/api/prospection/cabinets/send-ready/", {
+        after_id: afterId,
+      })
+    ).data,
+
+  prospectionAutomation: async () =>
+    (await api.get<ProspectionAutomation>("/api/prospection/cabinets/automation/")).data,
+
+  updateProspectionAutomation: async (
+    payload: Partial<Pick<ProspectionAutomation, "auto_premier_contact" | "auto_relances">>,
+  ) => (await api.patch<ProspectionAutomation>("/api/prospection/cabinets/automation/", payload)).data,
+
   prospectionStats: async () =>
     (await api.get<ProspectionStatRow[]>("/api/prospection/cabinets/stats/")).data,
 
@@ -2089,6 +2103,18 @@ export interface ProspectionCabinet {
   created_at: string;
   updated_at: string;
   logs: ProspectionEmailLog[];
+}
+
+export interface ProspectionAutomation {
+  auto_premier_contact: boolean;
+  auto_relances: boolean;
+  ready_count: number;
+}
+
+export interface ProspectionSendReadyBatch {
+  results: { id: number; nom_cabinet: string; status: string }[];
+  last_id: number;
+  remaining: number;
 }
 
 export interface ProspectionStatRow {
