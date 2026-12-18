@@ -131,6 +131,9 @@ export function ProspectionPage() {
   const [statut, setStatut] = useState("");
   const [q, setQ] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [bulkStatut, setBulkStatut] = useState("contacte");
+  const [bulkActionProgress, setBulkActionProgress] = useState<{ done: number; total: number } | null>(null);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [pageError, setPageError] = useState("");
   const [pageInfo, setPageInfo] = useState("");
@@ -231,6 +234,86 @@ export function ProspectionPage() {
     },
     onSettled: async () => {
       setBulkProgress(null);
+      await refresh();
+    },
+  });
+
+  const allVisibleSelected = cabinets.length > 0 && cabinets.every((item) => selectedIds.has(item.id));
+  const toggleSelectAll = () => {
+    setSelectedIds(allVisibleSelected ? new Set() : new Set(cabinets.map((item) => item.id)));
+  };
+  const toggleSelected = (id: number, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+
+  const bulkStatusMutation = useMutation({
+    mutationFn: async (nextStatut: string) => {
+      const ids = [...selectedIds];
+      setBulkActionProgress({ done: 0, total: ids.length });
+      const failed: string[] = [];
+      for (const [index, id] of ids.entries()) {
+        const cabinet = cabinets.find((item) => item.id === id);
+        try {
+          await adminApi.updateProspectionCabinet(id, { statut: nextStatut });
+        } catch (err) {
+          failed.push(`${cabinet?.nom_cabinet ?? id} — ${getErrorMessage(err)}`);
+        }
+        setBulkActionProgress({ done: index + 1, total: ids.length });
+      }
+      return { total: ids.length, failed };
+    },
+    onSuccess: ({ total, failed }) => {
+      setPageInfo(`${total - failed.length}/${total} cabinet${total > 1 ? "s" : ""} passé${total > 1 ? "s" : ""} en « ${statutLabel(bulkStatut)} ».`);
+      setPageError(failed.length ? `Échecs (${failed.length}) :\n${failed.join("\n")}` : "");
+    },
+    onSettled: async () => {
+      setBulkActionProgress(null);
+      setSelectedIds(new Set());
+      await refresh();
+    },
+  });
+
+  const bulkResendMutation = useMutation({
+    mutationFn: async () => {
+      const idsToSend = [...selectedIds].filter((id) => {
+        const cabinet = cabinets.find((item) => item.id === id);
+        return cabinet && looksLikeEmail(cabinet.email) && cabinet.statut !== "refuse";
+      });
+      const skipped = selectedIds.size - idsToSend.length;
+      setBulkActionProgress({ done: 0, total: idsToSend.length });
+      const failed: string[] = [];
+      let sent = 0;
+      for (const [index, id] of idsToSend.entries()) {
+        const cabinet = cabinets.find((item) => item.id === id);
+        try {
+          await adminApi.sendProspectionCabinetEmail(id);
+          sent += 1;
+        } catch (err) {
+          failed.push(`${cabinet?.nom_cabinet ?? id} — ${getErrorMessage(err)}`);
+        }
+        setBulkActionProgress({ done: index + 1, total: idsToSend.length });
+      }
+      return { sent, failed, skipped };
+    },
+    onSuccess: ({ sent, failed, skipped }) => {
+      setPageInfo(sent > 0 ? `${sent} email${sent > 1 ? "s" : ""} envoyé${sent > 1 ? "s" : ""} à la sélection.` : "");
+      setPageError(
+        [
+          failed.length ? `Non envoyés (${failed.length}) :\n${failed.join("\n")}` : "",
+          skipped > 0 ? `${skipped} cabinet${skipped > 1 ? "s" : ""} ignoré${skipped > 1 ? "s" : ""} (email invalide ou refusé).` : "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      );
+    },
+    onSettled: async () => {
+      setBulkActionProgress(null);
+      setSelectedIds(new Set());
       await refresh();
     },
   });
@@ -351,7 +434,10 @@ export function ProspectionPage() {
               "rounded-full px-2 py-1",
               statut === row.statut ? "bg-primary-1 text-white" : "bg-neutral-1",
             )}
-            onClick={() => setStatut((current) => (current === row.statut ? "" : row.statut))}
+            onClick={() => {
+              setStatut((current) => (current === row.statut ? "" : row.statut));
+              setSelectedIds(new Set());
+            }}
           >
             {statutLabel(row.statut)} · {row.total}
           </button>
@@ -362,19 +448,125 @@ export function ProspectionPage() {
       {pageInfo ? <p className="text-xs text-emerald-700">{pageInfo}</p> : null}
 
       <FilterBar>
-        <SearchInput value={q} onChange={setQ} placeholder="Nom, email, ville, notes…" />
-        <FilterSelect value={pays} onChange={setPays} options={paysOptions} placeholder="Tous les pays" />
-        <FilterSelect value={statut} onChange={setStatut} options={STATUT_OPTIONS} placeholder="Tous les statuts" />
-        <FilterButton active={statut === "pret"} onClick={() => setStatut(statut === "pret" ? "" : "pret")}>
+        <SearchInput
+          value={q}
+          onChange={(v) => {
+            setQ(v);
+            setSelectedIds(new Set());
+          }}
+          placeholder="Nom, email, ville, notes…"
+        />
+        <FilterSelect
+          value={pays}
+          onChange={(v) => {
+            setPays(v);
+            setSelectedIds(new Set());
+          }}
+          options={paysOptions}
+          placeholder="Tous les pays"
+        />
+        <FilterSelect
+          value={statut}
+          onChange={(v) => {
+            setStatut(v);
+            setSelectedIds(new Set());
+          }}
+          options={STATUT_OPTIONS}
+          placeholder="Tous les statuts"
+        />
+        <FilterButton
+          active={statut === "pret"}
+          onClick={() => {
+            setStatut(statut === "pret" ? "" : "pret");
+            setSelectedIds(new Set());
+          }}
+        >
           Prêts à envoyer
         </FilterButton>
       </FilterBar>
+
+      {selectedIds.size > 0 ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-primary-1/40 bg-primary-5/10 px-3 py-2 text-xs">
+          <span className="font-medium">{selectedIds.size} sélectionné{selectedIds.size > 1 ? "s" : ""}</span>
+          <button type="button" className="text-neutral-6 underline" onClick={() => setSelectedIds(new Set())}>
+            Vider la sélection
+          </button>
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <select
+              className="input-control h-8 text-xs"
+              value={bulkStatut}
+              onChange={(e) => setBulkStatut(e.target.value)}
+              disabled={bulkStatusMutation.isPending || bulkResendMutation.isPending}
+            >
+              {STATUT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={bulkStatusMutation.isPending || bulkResendMutation.isPending}
+              onClick={() =>
+                ask({
+                  title: `Changer le statut de ${selectedIds.size} cabinet${selectedIds.size > 1 ? "s" : ""} ?`,
+                  description: `Les cabinets sélectionnés passeront en « ${statutLabel(bulkStatut)} ».`,
+                  confirmText: "Changer le statut",
+                  action: () => {
+                    close();
+                    setPageError("");
+                    setPageInfo("");
+                    bulkStatusMutation.mutate(bulkStatut);
+                  },
+                })
+              }
+            >
+              {bulkActionProgress && bulkStatusMutation.isPending
+                ? `${bulkActionProgress.done}/${bulkActionProgress.total}…`
+                : "Changer le statut"}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={bulkStatusMutation.isPending || bulkResendMutation.isPending}
+              onClick={() =>
+                ask({
+                  title: `Envoyer un email à ${selectedIds.size} cabinet${selectedIds.size > 1 ? "s" : ""} ?`,
+                  description:
+                    "Un email sera envoyé à chaque cabinet sélectionné ayant un email valide (les cabinets « refusé » ou sans email seront ignorés).",
+                  confirmText: "Envoyer",
+                  action: () => {
+                    close();
+                    setPageError("");
+                    setPageInfo("");
+                    bulkResendMutation.mutate();
+                  },
+                })
+              }
+            >
+              <Send size={14} />
+              {bulkActionProgress && bulkResendMutation.isPending
+                ? `Envoi ${bulkActionProgress.done}/${bulkActionProgress.total}…`
+                : "Envoyer à la sélection"}
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
           <table className="min-w-full text-sm">
             <thead>
               <tr className="border-b text-left text-xs uppercase tracking-wide text-neutral-6">
+                <th className="px-3 py-2">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={toggleSelectAll}
+                    aria-label="Tout sélectionner"
+                  />
+                </th>
                 <th className="px-3 py-2">Cabinet</th>
                 <th className="px-3 py-2">Pays</th>
                 <th className="px-3 py-2">Email</th>
@@ -387,13 +579,13 @@ export function ProspectionPage() {
             <tbody>
               {listQuery.isLoading ? (
                 <tr>
-                  <td className="px-3 py-6 text-neutral-6" colSpan={7}>
+                  <td className="px-3 py-6 text-neutral-6" colSpan={8}>
                     Chargement…
                   </td>
                 </tr>
               ) : cabinets.length === 0 ? (
                 <tr>
-                  <td className="px-3 py-6 text-neutral-6" colSpan={7}>
+                  <td className="px-3 py-6 text-neutral-6" colSpan={8}>
                     Aucun cabinet.
                   </td>
                 </tr>
@@ -409,6 +601,14 @@ export function ProspectionPage() {
                     )}
                     onClick={() => setSelectedId(cabinet.id)}
                   >
+                    <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(cabinet.id)}
+                        onChange={(e) => toggleSelected(cabinet.id, e.target.checked)}
+                        aria-label={`Sélectionner ${cabinet.nom_cabinet}`}
+                      />
+                    </td>
                     <td className="px-3 py-2">
                       <div className="font-medium">{cabinet.nom_cabinet}</div>
                       <div className="text-xs text-neutral-6">{cabinet.ville || "—"}</div>
