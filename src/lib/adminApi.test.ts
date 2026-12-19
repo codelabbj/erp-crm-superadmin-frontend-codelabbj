@@ -133,6 +133,15 @@ describe("adminApi", () => {
     await adminApi.organizationRelatedData("org123");
     expect(get).toHaveBeenCalledWith("/api/admin/organizations/org123/related/");
 
+    await adminApi.resetOrganizationUserPassword("org123", "user456", {
+      password: "DiagPass99",
+      confirm_password: "DiagPass99",
+    });
+    expect(post).toHaveBeenCalledWith("/api/admin/organizations/org123/users/user456/reset-password/", {
+      password: "DiagPass99",
+      confirm_password: "DiagPass99",
+    });
+
     await adminApi.userRelatedData("user456");
     expect(get).toHaveBeenCalledWith("/api/admin/users/user456/related/");
 

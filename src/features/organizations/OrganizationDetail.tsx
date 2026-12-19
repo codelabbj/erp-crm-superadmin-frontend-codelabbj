@@ -311,7 +311,9 @@ export function OrganizationDetail({ orgId, onBack, onOpenAudit }: OrganizationD
         />
       ) : null}
 
-      {activeTab === "team" ? <OrgTeamTab orgId={orgId} owner={owner} users={users} /> : null}
+      {activeTab === "team" ? (
+        <OrgTeamTab orgId={orgId} owner={owner} users={users} canResetPassword={canWriteOrgs} />
+      ) : null}
 
       {activeTab === "billing" ? (
         canWriteBilling ? (

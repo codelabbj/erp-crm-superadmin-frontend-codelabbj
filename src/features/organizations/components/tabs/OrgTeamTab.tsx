@@ -8,6 +8,7 @@ type Props = {
   orgId: string;
   owner: AdminUser | null | undefined;
   users: AdminUser[];
+  canResetPassword?: boolean;
 };
 
 function UserBadges({ user }: { user: AdminUser }) {
@@ -49,7 +50,7 @@ function UserBadges({ user }: { user: AdminUser }) {
   );
 }
 
-export function OrgTeamTab({ orgId, owner, users }: Props) {
+export function OrgTeamTab({ orgId, owner, users, canResetPassword }: Props) {
   const [feedback, setFeedback] = useState("");
   const displayOwner = owner ?? users.find((u) => u.is_owner) ?? users[0] ?? null;
   const members = users.filter((u) => !displayOwner || u.id !== displayOwner.id);
@@ -89,7 +90,12 @@ export function OrgTeamTab({ orgId, owner, users }: Props) {
                 </div>
               </div>
             </div>
-            <OrgUserActions user={displayOwner} orgId={orgId} onFeedback={setFeedback} />
+            <OrgUserActions
+              user={displayOwner}
+              orgId={orgId}
+              canResetPassword={canResetPassword}
+              onFeedback={setFeedback}
+            />
           </div>
         ) : (
           <p className="px-5 py-8 text-center text-sm text-slate-500">Aucun propriétaire identifié pour cette organisation.</p>
@@ -127,7 +133,13 @@ export function OrgTeamTab({ orgId, owner, users }: Props) {
                   </td>
                   <td className="px-5 py-3 text-xs text-slate-500">{formatIsoDate(user.created_at)}</td>
                   <td className="px-5 py-3">
-                    <OrgUserActions user={user} orgId={orgId} compact onFeedback={setFeedback} />
+                    <OrgUserActions
+                      user={user}
+                      orgId={orgId}
+                      compact
+                      canResetPassword={canResetPassword}
+                      onFeedback={setFeedback}
+                    />
                   </td>
                 </tr>
               ))}

@@ -1173,6 +1173,20 @@ export type AdminUserUpdate = {
   id: string;
 } & Partial<Pick<AdminUser, "is_active" | "is_staff" | "is_superuser" | "is_approved_by_admin">>;
 
+export type AdminResetPasswordPayload = {
+  generate?: boolean;
+  password?: string;
+  confirm_password?: string;
+};
+
+export type AdminResetPasswordResult = {
+  detail: string;
+  user_id: string;
+  email: string;
+  generated: boolean;
+  password?: string;
+};
+
 export type AdminModulePatchPayload = Partial<
   Pick<AdminModule, "name" | "description" | "price_monthly" | "price_yearly" | "trial_days" | "is_active" | "sort_order">
 >;
@@ -1323,6 +1337,17 @@ export const adminApi = {
     (await api.get<UserRelatedData>(`/api/admin/users/${id}/related/`)).data,
   updateUser: async (payload: AdminUserUpdate) =>
     (await api.patch("/api/admin/users/", payload)).data,
+  resetOrganizationUserPassword: async (
+    orgId: string,
+    userId: string,
+    payload: AdminResetPasswordPayload,
+  ) =>
+    (
+      await api.post<AdminResetPasswordResult>(
+        `/api/admin/organizations/${orgId}/users/${userId}/reset-password/`,
+        payload,
+      )
+    ).data,
 
   products: async (params?: {
     q?: string;
