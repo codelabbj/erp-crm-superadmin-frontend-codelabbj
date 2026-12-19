@@ -11,6 +11,7 @@ import {
 } from "@/lib/adminApi";
 import { getErrorMessage } from "@/lib/ui";
 import { cn } from "@/lib/utils";
+import { EmailTemplatePanel } from "./EmailTemplatePanel";
 
 const STATUT_OPTIONS = [
   { value: "nouveau", label: "Nouveau" },
@@ -160,6 +161,23 @@ export function ProspectionPage() {
   const automation = automationQuery.data;
   const autoRelances = automation?.auto_relances ?? true;
   const readyCount = automation?.ready_count ?? 0;
+  const templateQuery = useQuery({
+    queryKey: ["prospection-email-template"],
+    queryFn: () => adminApi.prospectionEmailTemplate(),
+  });
+  const repliesSync = useQuery({
+    queryKey: ["prospection-sync-replies"],
+    queryFn: () => adminApi.syncProspectionReplies(),
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  useEffect(() => {
+    if (repliesSync.isSuccess) {
+      void queryClient.invalidateQueries({ queryKey: ["prospection-cabinets"] });
+      void queryClient.invalidateQueries({ queryKey: ["prospection-stats"] });
+    }
+  }, [repliesSync.isSuccess, repliesSync.dataUpdatedAt, queryClient]);
 
   const cabinets = listQuery.data ?? [];
   const selected = cabinets.find((item) => item.id === selectedId) ?? null;
@@ -355,6 +373,8 @@ export function ProspectionPage() {
         }
       />
 
+      <EmailTemplatePanel />
+
       <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm dark:border-slate-800 dark:bg-slate-900">
         <fieldset
           className="flex flex-wrap items-center gap-x-6 gap-y-2"
@@ -397,6 +417,19 @@ export function ProspectionPage() {
             <span className="text-xs text-red-700">Réglages indisponibles : {getErrorMessage(automationQuery.error)}</span>
           ) : null}
         </fieldset>
+        <button
+          type="button"
+          className="text-xs text-primary-1 underline"
+          disabled={repliesSync.isFetching}
+          onClick={() => void repliesSync.refetch()}
+        >
+          {repliesSync.isFetching ? "Lecture des réponses…" : "Actualiser les réponses"}
+        </button>
+        {repliesSync.isError ? (
+          <span className="text-xs text-amber-800">
+            Réponses non actualisées : {getErrorMessage(repliesSync.error)}
+          </span>
+        ) : null}
         <button
           type="button"
           className="btn-secondary sm:ml-auto"
@@ -554,7 +587,7 @@ export function ProspectionPage() {
         </div>
       ) : null}
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
+      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(360px,480px)]">
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
           <table className="min-w-full text-sm">
             <thead>
@@ -635,10 +668,11 @@ export function ProspectionPage() {
           </table>
         </div>
 
-        <CabinetDetail
-          cabinet={selected}
-          autoRelances={autoRelances}
-          sendLocked={bulkSend.isPending}
+            <CabinetDetail
+              cabinet={selected}
+              autoRelances={autoRelances}
+              templateUpdatedAt={templateQuery.data?.updated_at ?? null}
+              sendLocked={bulkSend.isPending}
           onSendFailed={async (message) => {
             setPageInfo("");
             setPageError(message);
@@ -850,12 +884,14 @@ function AddCabinetDialog({
 function CabinetDetail({
   cabinet,
   autoRelances,
+  templateUpdatedAt,
   sendLocked,
   onSendFailed,
   onSaved,
 }: {
   cabinet: ProspectionCabinet | null;
   autoRelances: boolean;
+  templateUpdatedAt: string | null;
   /** Envoi groupé en cours : la fiche affichée peut être périmée. */
   sendLocked: boolean;
   /** Le statut a pu changer (adresse refusée) : la page affiche l'erreur et recharge. */
@@ -881,7 +917,14 @@ function CabinetDetail({
   const canForceRelance = Boolean(cabinet && looksLikeEmail(email) && cadence?.kind === "due" && statut !== "refuse");
 
   const previewQuery = useQuery({
-    queryKey: ["prospection-email-preview", cabinet?.id, cabinet?.email, cabinet?.date_envoi, cabinet?.date_relance_1],
+    queryKey: [
+      "prospection-email-preview",
+      cabinet?.id,
+      cabinet?.email,
+      cabinet?.date_envoi,
+      cabinet?.date_relance_1,
+      templateUpdatedAt,
+    ],
     queryFn: () => adminApi.prospectionEmailPreview(cabinet!.id),
     enabled: Boolean(cabinet?.id && looksLikeEmail(cabinet.email) && cabinet.statut !== "refuse"),
   });
@@ -947,6 +990,42 @@ function CabinetDetail({
             {cabinet.site_web}
           </a>
         ) : null}
+      </div>
+
+      <div>
+        <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-neutral-6">Historique</h3>
+        {cabinet.logs.length === 0 ? (
+          <p className="text-xs text-neutral-6">Aucun événement pour l’instant.</p>
+        ) : (
+          <ul className="space-y-2 text-xs">
+            {cabinet.logs.map((log) => (
+              <li
+                key={log.id}
+                className={
+                  log.type_event === "reponse"
+                    ? "rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-2"
+                    : "rounded-lg bg-neutral-1 px-2 py-1.5"
+                }
+              >
+                <div className="font-medium">
+                  {LOG_LABEL[log.type_event] ?? log.type_event} · {formatDate(log.date)}
+                </div>
+                {log.objet ? <div>{log.objet}</div> : null}
+                {log.extrait ? (
+                  <div
+                    className={
+                      log.type_event === "reponse"
+                        ? "mt-1 whitespace-pre-wrap break-words text-sm text-neutral-8"
+                        : "whitespace-pre-wrap break-words text-neutral-6"
+                    }
+                  >
+                    {log.extrait}
+                  </div>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
 
       <div className="rounded-lg bg-slate-50 px-2 py-2 text-xs dark:bg-slate-800">
@@ -1019,7 +1098,7 @@ function CabinetDetail({
           {previewQuery.data.body_html ? (
             <iframe
               title="Aperçu du courrier"
-              className="h-56 w-full bg-white"
+              className="h-80 w-full bg-white"
               sandbox=""
               srcDoc={previewQuery.data.body_html}
             />
@@ -1091,25 +1170,6 @@ function CabinetDetail({
       ) : null}
       {mutation.isError ? <p className="text-xs text-red-700">Impossible d’enregistrer.</p> : null}
       {sendMutation.isSuccess ? <p className="text-xs text-emerald-700">Email envoyé. Le statut a été mis à jour.</p> : null}
-
-      <div>
-        <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-neutral-6">Historique</h3>
-        {cabinet.logs.length === 0 ? (
-          <p className="text-xs text-neutral-6">Aucun événement pour l’instant.</p>
-        ) : (
-          <ul className="space-y-2 text-xs">
-            {cabinet.logs.map((log) => (
-              <li key={log.id} className="rounded-lg bg-neutral-1 px-2 py-1.5">
-                <div className="font-medium">
-                  {LOG_LABEL[log.type_event] ?? log.type_event} · {formatDate(log.date)}
-                </div>
-                {log.objet ? <div>{log.objet}</div> : null}
-                {log.extrait ? <div className="line-clamp-3 text-neutral-6">{log.extrait}</div> : null}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
       {renderDialog(sendMutation.isPending)}
     </div>
   );

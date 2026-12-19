@@ -1939,6 +1939,15 @@ export const adminApi = {
     payload: Partial<Pick<ProspectionAutomation, "auto_premier_contact" | "auto_relances">>,
   ) => (await api.patch<ProspectionAutomation>("/api/prospection/cabinets/automation/", payload)).data,
 
+  prospectionEmailTemplate: async () =>
+    (await api.get<ProspectionEmailTemplate>("/api/prospection/cabinets/email-template/")).data,
+
+  updateProspectionEmailTemplate: async (payload: Partial<ProspectionEmailTemplate>) =>
+    (await api.patch<ProspectionEmailTemplate>("/api/prospection/cabinets/email-template/", payload)).data,
+
+  syncProspectionReplies: async () =>
+    (await api.post<ProspectionReplySync>("/api/prospection/cabinets/sync-replies/", {})).data,
+
   prospectionStats: async () =>
     (await api.get<ProspectionStatRow[]>("/api/prospection/cabinets/stats/")).data,
 
@@ -2134,6 +2143,33 @@ export interface ProspectionAutomation {
   auto_premier_contact: boolean;
   auto_relances: boolean;
   ready_count: number;
+}
+
+export interface ProspectionEmailTemplate {
+  greeting: string;
+  subject_initial: string;
+  subject_relance_1: string;
+  subject_relance_2: string;
+  opening_initial: string;
+  opening_relance_1: string;
+  opening_relance_2: string;
+  paragraph_cabinet: string;
+  paragraph_product: string;
+  paragraph_collab: string;
+  paragraph_trial: string;
+  paragraph_meeting: string;
+  paragraph_closing: string;
+  signature_name: string;
+  signature_role: string;
+  signature_phone: string;
+  signature_site: string;
+  updated_at: string | null;
+}
+
+export interface ProspectionReplySync {
+  created: number;
+  updated: number;
+  scanned: number;
 }
 
 export interface ProspectionSendReadyBatch {
