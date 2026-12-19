@@ -2,17 +2,24 @@ import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { adminApi, type AdminUser, type AdminUserUpdate } from "@/lib/adminApi";
 import { getErrorMessage } from "@/lib/ui";
+import { useConfirmDialog } from "@/hooks/useConfirmDialog";
+import { OrgResetPasswordModal } from "@/features/organizations/components/OrgResetPasswordModal";
 
 type Props = {
   user: AdminUser;
   orgId: string;
   compact?: boolean;
+  canResetPassword?: boolean;
   onFeedback?: (msg: string) => void;
 };
 
-export function OrgUserActions({ user, orgId, compact, onFeedback }: Props) {
+export function OrgUserActions({ user, orgId, compact, canResetPassword, onFeedback }: Props) {
   const [pending, setPending] = useState<{ message: string; payload: AdminUserUpdate } | null>(null);
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetError, setResetError] = useState("");
+  const [resultPassword, setResultPassword] = useState<string | null>(null);
   const qc = useQueryClient();
+  const { ask, close, renderDialog } = useConfirmDialog();
 
   const mut = useMutation({
     mutationFn: adminApi.updateUser,
@@ -23,9 +30,29 @@ export function OrgUserActions({ user, orgId, compact, onFeedback }: Props) {
     onError: (e) => onFeedback?.(getErrorMessage(e)),
   });
 
+  const resetMut = useMutation({
+    mutationFn: (payload: { password: string; confirm_password: string }) =>
+      adminApi.resetOrganizationUserPassword(orgId, user.id, payload),
+    onSuccess: async (_data, variables) => {
+      setResetError("");
+      setResultPassword(variables.password);
+      onFeedback?.("Mot de passe réinitialisé. Vous pouvez vous connecter au compte client.");
+      await qc.invalidateQueries({ queryKey: ["org-related", orgId] });
+    },
+    onError: (e) => setResetError(getErrorMessage(e)),
+    onSettled: () => close(),
+  });
+
   const confirm = (message: string, payload: AdminUserUpdate) => setPending({ message, payload });
 
   const btn = compact ? "btn-secondary px-2 py-1 text-[11px]" : "btn-secondary px-2.5 py-1.5 text-xs";
+  const showReset = Boolean(canResetPassword) && !user.is_superuser;
+
+  const closeReset = () => {
+    setResetOpen(false);
+    setResetError("");
+    setResultPassword(null);
+  };
 
   return (
     <>
@@ -81,6 +108,20 @@ export function OrgUserActions({ user, orgId, compact, onFeedback }: Props) {
         >
           {user.is_superuser ? "Retirer super" : "Superuser"}
         </button>
+        {showReset ? (
+          <button
+            type="button"
+            className={btn}
+            disabled={resetMut.isPending}
+            onClick={() => {
+              setResetError("");
+              setResultPassword(null);
+              setResetOpen(true);
+            }}
+          >
+            Réinit. MDP
+          </button>
+        ) : null}
       </div>
 
       {pending ? (
@@ -104,6 +145,26 @@ export function OrgUserActions({ user, orgId, compact, onFeedback }: Props) {
           </div>
         </div>
       ) : null}
+
+      {resetOpen ? (
+        <OrgResetPasswordModal
+          user={user}
+          isPending={resetMut.isPending}
+          error={resetError}
+          resultPassword={resultPassword}
+          onClose={closeReset}
+          onSubmit={({ password, confirm_password }) => {
+            ask({
+              title: "Confirmer la réinitialisation",
+              description: `Le mot de passe de ${user.email} sera remplacé. Les sessions en cours seront fermées. Vous pourrez ensuite vous connecter au compte client pour diagnostiquer.`,
+              confirmText: "Réinitialiser",
+              danger: true,
+              action: () => resetMut.mutate({ password, confirm_password }),
+            });
+          }}
+        />
+      ) : null}
+      {renderDialog(resetMut.isPending)}
     </>
   );
 }
