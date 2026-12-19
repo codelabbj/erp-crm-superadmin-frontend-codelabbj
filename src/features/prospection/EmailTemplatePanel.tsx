@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { useConfirmDialog } from "@/hooks/useConfirmDialog";
 import { adminApi, type ProspectionEmailTemplate } from "@/lib/adminApi";
 import { getErrorMessage } from "@/lib/ui";
@@ -34,7 +35,7 @@ function toDraft(data: ProspectionEmailTemplate): Draft {
 export function EmailTemplatePanel() {
   const queryClient = useQueryClient();
   const { ask, close, renderDialog } = useConfirmDialog();
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
@@ -88,10 +89,14 @@ export function EmailTemplatePanel() {
       <button
         type="button"
         className="flex w-full items-center justify-between px-4 py-3 text-left text-sm font-medium"
+        aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
         <span>Modèle du courrier de partenariat</span>
-        <span className="text-xs font-normal text-neutral-6">{open ? "Masquer" : "Afficher"}</span>
+        <span className="inline-flex items-center gap-1 text-xs font-normal text-neutral-6">
+          {open ? "Masquer" : "Voir modèle"}
+          {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+        </span>
       </button>
       {open ? (
         <div className="space-y-3 border-t border-slate-200 px-4 py-3 dark:border-slate-800">
