@@ -1,7 +1,44 @@
 import { useState } from "react";
-import { Copy, KeyRound } from "lucide-react";
+import { Copy, Eye, EyeOff, KeyRound } from "lucide-react";
 import type { AdminUser } from "@/lib/adminApi";
 import { generateOrgUserPassword, passwordsMatch } from "@/features/organizations/orgPassword";
+
+function PasswordField({
+  label,
+  value,
+  visible,
+  onChange,
+  onToggleVisible,
+}: {
+  label: string;
+  value: string;
+  visible: boolean;
+  onChange: (value: string) => void;
+  onToggleVisible: () => void;
+}) {
+  return (
+    <label className="mb-3 block text-xs font-medium text-slate-600 dark:text-slate-300">
+      {label}
+      <div className="relative mt-1">
+        <input
+          className="input w-full pr-10"
+          type={visible ? "text" : "password"}
+          autoComplete="new-password"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+        />
+        <button
+          type="button"
+          className="btn-ghost absolute right-1 top-1/2 h-7 w-7 -translate-y-1/2 p-0"
+          onClick={onToggleVisible}
+          aria-label={visible ? "Masquer le mot de passe" : "Afficher le mot de passe"}
+        >
+          {visible ? <EyeOff size={16} /> : <Eye size={16} />}
+        </button>
+      </div>
+    </label>
+  );
+}
 
 type Props = {
   user: AdminUser;
@@ -25,6 +62,8 @@ export function OrgResetPasswordModal({
   const [confirm, setConfirm] = useState("");
   const [localError, setLocalError] = useState("");
   const [copied, setCopied] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
 
   const applyGenerated = () => {
     const next = generateOrgUserPassword();
@@ -126,26 +165,20 @@ export function OrgResetPasswordModal({
               </button>
             ) : null}
 
-            <label className="mb-3 block text-xs font-medium text-slate-600 dark:text-slate-300">
-              Nouveau mot de passe
-              <input
-                className="input mt-1 w-full"
-                type={mode === "generate" ? "text" : "password"}
-                autoComplete="new-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-            </label>
-            <label className="mb-3 block text-xs font-medium text-slate-600 dark:text-slate-300">
-              Confirmer le mot de passe
-              <input
-                className="input mt-1 w-full"
-                type={mode === "generate" ? "text" : "password"}
-                autoComplete="new-password"
-                value={confirm}
-                onChange={(e) => setConfirm(e.target.value)}
-              />
-            </label>
+            <PasswordField
+              label="Nouveau mot de passe"
+              value={password}
+              visible={showPassword}
+              onChange={setPassword}
+              onToggleVisible={() => setShowPassword((v) => !v)}
+            />
+            <PasswordField
+              label="Confirmer le mot de passe"
+              value={confirm}
+              visible={showConfirm}
+              onChange={setConfirm}
+              onToggleVisible={() => setShowConfirm((v) => !v)}
+            />
 
             {localError || error ? (
               <p className="mb-3 text-sm text-red-700 dark:text-red-300">{localError || error}</p>
