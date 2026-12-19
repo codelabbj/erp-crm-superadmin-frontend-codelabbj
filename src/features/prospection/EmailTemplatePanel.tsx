@@ -95,10 +95,14 @@ export function EmailTemplatePanel() {
       </button>
       {open ? (
         <div className="space-y-3 border-t border-slate-200 px-4 py-3 dark:border-slate-800">
-          <p className="text-xs text-neutral-6">
-            Ces textes sont ceux envoyés aujourd’hui. Vous pouvez les modifier, y compris la signature.
-            Les jetons {"{nom}"} et {"{site}"} sont remplacés à l’envoi. Un champ vidé reprend la valeur d’origine.
-          </p>
+          <div className="space-y-1 text-xs text-neutral-6">
+            <p>Ces textes sont ceux envoyés aujourd’hui. Vous pouvez les modifier, y compris la signature.</p>
+            <p>
+              {"{nom}"} est le nom du cabinet. {"{site}"} est le site de la signature.
+              « Signature — nom » peut rester vide : le nom n’apparaît que s’il est renseigné.
+              Les autres champs vidés reprennent la valeur d’origine.
+            </p>
+          </div>
           {query.isError ? (
             <p className="text-xs text-red-700">Modèle indisponible : {getErrorMessage(query.error)}</p>
           ) : null}
@@ -146,7 +150,7 @@ export function EmailTemplatePanel() {
                 ask({
                   title: "Rétablir le texte d’origine ?",
                   description:
-                    "Le modèle reprendra les textes actuellement envoyés, y compris la signature Marina Semondji.",
+                    "Le modèle reprendra les textes d’origine. Le nom de signature restera vide, et le téléphone redeviendra +229 01 96 06 24 48.",
                   confirmText: "Rétablir",
                   action: () => resetMutation.mutate(),
                 })
