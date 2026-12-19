@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Mail, Plus, X } from "lucide-react";
+import { Mail, Plus, Send, X } from "lucide-react";
 import { FilterBar, FilterButton, FilterSelect, SearchInput } from "@/components/ui/FilterBar";
 import { ListPageShell, PageHeader } from "@/components/ui/PageHeader";
 import { useConfirmDialog } from "@/hooks/useConfirmDialog";
@@ -87,7 +87,12 @@ function daysUntil(date: Date) {
 
 type Cadence = { kind: "email" | "send" | "wait" | "due" | "done"; label: string };
 
-function cabinetCadence(cabinet: ProspectionCabinet): Cadence {
+function waitLabel(days: number, autoRelances: boolean) {
+  const when = days <= 1 ? "demain" : `dans ${days} j`;
+  return autoRelances ? `Relance auto ${when}` : `Relance manuelle ${when}`;
+}
+
+function cabinetCadence(cabinet: ProspectionCabinet, autoRelances: boolean): Cadence {
   if (EMAIL_PENDING.has(cabinet.statut) && !looksLikeEmail(cabinet.email)) {
     return { kind: "email", label: "Email à compléter" };
   }
@@ -101,13 +106,13 @@ function cabinetCadence(cabinet: ProspectionCabinet): Cadence {
     const when = addDays(cabinet.date_envoi, 7);
     if (when.getTime() <= Date.now()) return { kind: "due", label: "Relance 1 due" };
     const n = daysUntil(when);
-    return { kind: "wait", label: n <= 1 ? "Relance auto demain" : `Relance auto dans ${n} j` };
+    return { kind: "wait", label: waitLabel(n, autoRelances) };
   }
   if (!cabinet.date_relance_2) {
     const when = addDays(cabinet.date_envoi, 30);
     if (when.getTime() <= Date.now()) return { kind: "due", label: "Relance 2 due" };
     const n = daysUntil(when);
-    return { kind: "wait", label: n <= 1 ? "Relance auto demain" : `Relance auto dans ${n} j` };
+    return { kind: "wait", label: waitLabel(n, autoRelances) };
   }
   return { kind: "done", label: "Cadence terminée" };
 }
@@ -126,6 +131,9 @@ export function ProspectionPage() {
   const [statut, setStatut] = useState("");
   const [q, setQ] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [bulkStatut, setBulkStatut] = useState("contacte");
+  const [bulkActionProgress, setBulkActionProgress] = useState<{ done: number; total: number } | null>(null);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [pageError, setPageError] = useState("");
   const [pageInfo, setPageInfo] = useState("");
@@ -145,6 +153,14 @@ export function ProspectionPage() {
     queryFn: () => adminApi.prospectionStats(),
   });
 
+  const automationQuery = useQuery({
+    queryKey: ["prospection-automation"],
+    queryFn: () => adminApi.prospectionAutomation(),
+  });
+  const automation = automationQuery.data;
+  const autoRelances = automation?.auto_relances ?? true;
+  const readyCount = automation?.ready_count ?? 0;
+
   const cabinets = listQuery.data ?? [];
   const selected = cabinets.find((item) => item.id === selectedId) ?? null;
   const paysOptions = useMemo(() => {
@@ -156,7 +172,151 @@ export function ProspectionPage() {
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: ["prospection-cabinets"] });
     await queryClient.invalidateQueries({ queryKey: ["prospection-stats"] });
+    await queryClient.invalidateQueries({ queryKey: ["prospection-automation"] });
   };
+
+  const { ask, close, renderDialog } = useConfirmDialog();
+  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
+
+  const automationMutation = useMutation({
+    mutationFn: adminApi.updateProspectionAutomation,
+    onSuccess: (updated) => {
+      setPageError("");
+      queryClient.setQueryData(["prospection-automation"], updated);
+    },
+    onError: (err: unknown) => setPageError(getErrorMessage(err)),
+  });
+
+  const bulkSend = useMutation({
+    mutationFn: async () => {
+      let sent = 0;
+      const failed: string[] = [];
+      let refused = 0;
+      let afterId = 0;
+      let remaining = readyCount;
+      let interrupted = "";
+      setBulkProgress({ done: 0, total: readyCount });
+      while (remaining > 0) {
+        try {
+          const batch = await adminApi.sendProspectionReadyBatch(afterId);
+          const errors = batch.results.filter((row) => row.status !== "envoyé");
+          sent += batch.results.length - errors.length;
+          failed.push(...errors.map((row) => `${row.nom_cabinet} — ${row.status.replace(/^erreur: /, "")}`));
+          refused += errors.filter((row) => row.address_refused).length;
+          afterId = batch.last_id;
+          remaining = batch.remaining;
+          const done = sent + failed.length;
+          setBulkProgress({ done, total: done + remaining });
+          // Tout un lot en échec : la boîte d'envoi est probablement en panne, inutile d'insister.
+          const outages = errors.filter((row) => !row.address_refused);
+          if (remaining > 0 && outages.length > 1 && outages.length === batch.results.length) {
+            interrupted = "Envoi interrompu : plusieurs échecs de suite.";
+            break;
+          }
+        } catch (err) {
+          interrupted = `Envoi interrompu : ${getErrorMessage(err)}`;
+          break;
+        }
+      }
+      return { sent, failed, refused, interrupted };
+    },
+    onSuccess: ({ sent, failed, refused, interrupted }) => {
+      setPageInfo(sent > 0 ? `${sent} email${sent > 1 ? "s" : ""} envoyé${sent > 1 ? "s" : ""}.` : "");
+      setPageError(
+        [
+          interrupted,
+          failed.length ? `Non envoyés (${failed.length}) :\n${failed.join("\n")}` : "",
+          refused ? `Adresses refusées : ${refused}, à corriger dans « Email à vérifier ».` : "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      );
+    },
+    onSettled: async () => {
+      setBulkProgress(null);
+      await refresh();
+    },
+  });
+
+  const allVisibleSelected = cabinets.length > 0 && cabinets.every((item) => selectedIds.has(item.id));
+  const toggleSelectAll = () => {
+    setSelectedIds(allVisibleSelected ? new Set() : new Set(cabinets.map((item) => item.id)));
+  };
+  const toggleSelected = (id: number, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+
+  const bulkStatusMutation = useMutation({
+    mutationFn: async (nextStatut: string) => {
+      const ids = [...selectedIds];
+      setBulkActionProgress({ done: 0, total: ids.length });
+      const failed: string[] = [];
+      for (const [index, id] of ids.entries()) {
+        const cabinet = cabinets.find((item) => item.id === id);
+        try {
+          await adminApi.updateProspectionCabinet(id, { statut: nextStatut });
+        } catch (err) {
+          failed.push(`${cabinet?.nom_cabinet ?? id} — ${getErrorMessage(err)}`);
+        }
+        setBulkActionProgress({ done: index + 1, total: ids.length });
+      }
+      return { total: ids.length, failed };
+    },
+    onSuccess: ({ total, failed }) => {
+      setPageInfo(`${total - failed.length}/${total} cabinet${total > 1 ? "s" : ""} passé${total > 1 ? "s" : ""} en « ${statutLabel(bulkStatut)} ».`);
+      setPageError(failed.length ? `Échecs (${failed.length}) :\n${failed.join("\n")}` : "");
+    },
+    onSettled: async () => {
+      setBulkActionProgress(null);
+      setSelectedIds(new Set());
+      await refresh();
+    },
+  });
+
+  const bulkResendMutation = useMutation({
+    mutationFn: async () => {
+      const idsToSend = [...selectedIds].filter((id) => {
+        const cabinet = cabinets.find((item) => item.id === id);
+        return cabinet && looksLikeEmail(cabinet.email) && cabinet.statut !== "refuse";
+      });
+      const skipped = selectedIds.size - idsToSend.length;
+      setBulkActionProgress({ done: 0, total: idsToSend.length });
+      const failed: string[] = [];
+      let sent = 0;
+      for (const [index, id] of idsToSend.entries()) {
+        const cabinet = cabinets.find((item) => item.id === id);
+        try {
+          await adminApi.sendProspectionCabinetEmail(id);
+          sent += 1;
+        } catch (err) {
+          failed.push(`${cabinet?.nom_cabinet ?? id} — ${getErrorMessage(err)}`);
+        }
+        setBulkActionProgress({ done: index + 1, total: idsToSend.length });
+      }
+      return { sent, failed, skipped };
+    },
+    onSuccess: ({ sent, failed, skipped }) => {
+      setPageInfo(sent > 0 ? `${sent} email${sent > 1 ? "s" : ""} envoyé${sent > 1 ? "s" : ""} à la sélection.` : "");
+      setPageError(
+        [
+          failed.length ? `Non envoyés (${failed.length}) :\n${failed.join("\n")}` : "",
+          skipped > 0 ? `${skipped} cabinet${skipped > 1 ? "s" : ""} ignoré${skipped > 1 ? "s" : ""} (email invalide ou refusé).` : "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      );
+    },
+    onSettled: async () => {
+      setBulkActionProgress(null);
+      setSelectedIds(new Set());
+      await refresh();
+    },
+  });
 
   const previewSend = useMutation({
     mutationFn: () => adminApi.sendProspectionPreview(selectedId ?? undefined),
@@ -174,7 +334,7 @@ export function ProspectionPage() {
     <ListPageShell>
       <PageHeader
         title="Prospection cabinets comptables"
-        description="Le premier contact est manuel. Les relances partent ensuite toutes seules : J+7, puis J+30, puis plus rien."
+        description="Premier contact, puis relances à J+7 et J+30, puis plus rien. Les cases ci-dessous décident de ce qui part automatiquement."
         actions={
           <>
             <button
@@ -195,6 +355,76 @@ export function ProspectionPage() {
         }
       />
 
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm dark:border-slate-800 dark:bg-slate-900">
+        <fieldset
+          className="flex flex-wrap items-center gap-x-6 gap-y-2"
+          disabled={!automation || automationMutation.isPending}
+        >
+          <legend className="sr-only">Envoi automatique</legend>
+          <span className="font-medium">Envoi automatique (chaque jour à 9h)</span>
+          <label className="flex cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              checked={automation?.auto_premier_contact ?? false}
+              onChange={(e) => {
+                if (!e.target.checked) {
+                  automationMutation.mutate({ auto_premier_contact: false });
+                  return;
+                }
+                ask({
+                  title: "Activer le premier contact automatique ?",
+                  description:
+                    "Chaque jour à 9h, les cabinets « Prêt à envoyer » recevront le courrier sans validation de votre part (30 par jour maximum).",
+                  confirmText: "Activer",
+                  action: () => {
+                    close();
+                    automationMutation.mutate({ auto_premier_contact: true });
+                  },
+                });
+              }}
+            />
+            Premier contact aux cabinets prêts
+          </label>
+          <label className="flex cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              checked={autoRelances}
+              onChange={(e) => automationMutation.mutate({ auto_relances: e.target.checked })}
+            />
+            Relances J+7 et J+30
+          </label>
+          {automationQuery.isError ? (
+            <span className="text-xs text-red-700">Réglages indisponibles : {getErrorMessage(automationQuery.error)}</span>
+          ) : null}
+        </fieldset>
+        <button
+          type="button"
+          className="btn-secondary sm:ml-auto"
+          disabled={bulkSend.isPending || readyCount === 0}
+          title="Envoie le premier contact à tous les cabinets « Prêt à envoyer »."
+          onClick={() =>
+            ask({
+              title: `Envoyer à ${readyCount} cabinet${readyCount > 1 ? "s" : ""} ?`,
+              description: `Le premier contact va partir à tous les cabinets « Prêt à envoyer », tous pays confondus, sans tenir compte des filtres. ${
+                autoRelances ? "Les relances J+7 et J+30 suivront automatiquement. " : ""
+              }Gardez cette page ouverte pendant l’envoi.`,
+              confirmText: "Tout envoyer",
+              action: () => {
+                close();
+                setPageError("");
+                setPageInfo("");
+                bulkSend.mutate();
+              },
+            })
+          }
+        >
+          <Send size={16} />
+          {bulkProgress
+            ? `Envoi ${bulkProgress.done}/${bulkProgress.total}…`
+            : `Envoyer à tous les prêts (${readyCount})`}
+        </button>
+      </div>
+
       <div className="flex flex-wrap gap-2 text-xs text-neutral-6">
         {(statsQuery.data ?? []).map((row) => (
           <button
@@ -204,30 +434,139 @@ export function ProspectionPage() {
               "rounded-full px-2 py-1",
               statut === row.statut ? "bg-primary-1 text-white" : "bg-neutral-1",
             )}
-            onClick={() => setStatut((current) => (current === row.statut ? "" : row.statut))}
+            onClick={() => {
+              setStatut((current) => (current === row.statut ? "" : row.statut));
+              setSelectedIds(new Set());
+            }}
           >
             {statutLabel(row.statut)} · {row.total}
           </button>
         ))}
       </div>
 
-      {pageError ? <p className="text-xs text-red-700">{pageError}</p> : null}
+      {pageError ? <p className="whitespace-pre-line text-xs text-red-700">{pageError}</p> : null}
       {pageInfo ? <p className="text-xs text-emerald-700">{pageInfo}</p> : null}
 
       <FilterBar>
-        <SearchInput value={q} onChange={setQ} placeholder="Nom, email, ville, notes…" />
-        <FilterSelect value={pays} onChange={setPays} options={paysOptions} placeholder="Tous les pays" />
-        <FilterSelect value={statut} onChange={setStatut} options={STATUT_OPTIONS} placeholder="Tous les statuts" />
-        <FilterButton active={statut === "pret"} onClick={() => setStatut(statut === "pret" ? "" : "pret")}>
+        <SearchInput
+          value={q}
+          onChange={(v) => {
+            setQ(v);
+            setSelectedIds(new Set());
+          }}
+          placeholder="Nom, email, ville, notes…"
+        />
+        <FilterSelect
+          value={pays}
+          onChange={(v) => {
+            setPays(v);
+            setSelectedIds(new Set());
+          }}
+          options={paysOptions}
+          placeholder="Tous les pays"
+        />
+        <FilterSelect
+          value={statut}
+          onChange={(v) => {
+            setStatut(v);
+            setSelectedIds(new Set());
+          }}
+          options={STATUT_OPTIONS}
+          placeholder="Tous les statuts"
+        />
+        <FilterButton
+          active={statut === "pret"}
+          onClick={() => {
+            setStatut(statut === "pret" ? "" : "pret");
+            setSelectedIds(new Set());
+          }}
+        >
           Prêts à envoyer
         </FilterButton>
       </FilterBar>
+
+      {selectedIds.size > 0 ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-primary-1/40 bg-primary-5/10 px-3 py-2 text-xs">
+          <span className="font-medium">{selectedIds.size} sélectionné{selectedIds.size > 1 ? "s" : ""}</span>
+          <button type="button" className="text-neutral-6 underline" onClick={() => setSelectedIds(new Set())}>
+            Vider la sélection
+          </button>
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <select
+              className="input-control h-8 text-xs"
+              value={bulkStatut}
+              onChange={(e) => setBulkStatut(e.target.value)}
+              disabled={bulkStatusMutation.isPending || bulkResendMutation.isPending}
+            >
+              {STATUT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={bulkStatusMutation.isPending || bulkResendMutation.isPending}
+              onClick={() =>
+                ask({
+                  title: `Changer le statut de ${selectedIds.size} cabinet${selectedIds.size > 1 ? "s" : ""} ?`,
+                  description: `Les cabinets sélectionnés passeront en « ${statutLabel(bulkStatut)} ».`,
+                  confirmText: "Changer le statut",
+                  action: () => {
+                    close();
+                    setPageError("");
+                    setPageInfo("");
+                    bulkStatusMutation.mutate(bulkStatut);
+                  },
+                })
+              }
+            >
+              {bulkActionProgress && bulkStatusMutation.isPending
+                ? `${bulkActionProgress.done}/${bulkActionProgress.total}…`
+                : "Changer le statut"}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={bulkStatusMutation.isPending || bulkResendMutation.isPending}
+              onClick={() =>
+                ask({
+                  title: `Envoyer un email à ${selectedIds.size} cabinet${selectedIds.size > 1 ? "s" : ""} ?`,
+                  description:
+                    "Un email sera envoyé à chaque cabinet sélectionné ayant un email valide (les cabinets « refusé » ou sans email seront ignorés).",
+                  confirmText: "Envoyer",
+                  action: () => {
+                    close();
+                    setPageError("");
+                    setPageInfo("");
+                    bulkResendMutation.mutate();
+                  },
+                })
+              }
+            >
+              <Send size={14} />
+              {bulkActionProgress && bulkResendMutation.isPending
+                ? `Envoi ${bulkActionProgress.done}/${bulkActionProgress.total}…`
+                : "Envoyer à la sélection"}
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
           <table className="min-w-full text-sm">
             <thead>
               <tr className="border-b text-left text-xs uppercase tracking-wide text-neutral-6">
+                <th className="px-3 py-2">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={toggleSelectAll}
+                    aria-label="Tout sélectionner"
+                  />
+                </th>
                 <th className="px-3 py-2">Cabinet</th>
                 <th className="px-3 py-2">Pays</th>
                 <th className="px-3 py-2">Email</th>
@@ -240,19 +579,19 @@ export function ProspectionPage() {
             <tbody>
               {listQuery.isLoading ? (
                 <tr>
-                  <td className="px-3 py-6 text-neutral-6" colSpan={7}>
+                  <td className="px-3 py-6 text-neutral-6" colSpan={8}>
                     Chargement…
                   </td>
                 </tr>
               ) : cabinets.length === 0 ? (
                 <tr>
-                  <td className="px-3 py-6 text-neutral-6" colSpan={7}>
+                  <td className="px-3 py-6 text-neutral-6" colSpan={8}>
                     Aucun cabinet.
                   </td>
                 </tr>
               ) : (
                 cabinets.map((cabinet) => {
-                  const cadence = cabinetCadence(cabinet);
+                  const cadence = cabinetCadence(cabinet, autoRelances);
                   return (
                   <tr
                     key={cabinet.id}
@@ -262,6 +601,14 @@ export function ProspectionPage() {
                     )}
                     onClick={() => setSelectedId(cabinet.id)}
                   >
+                    <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(cabinet.id)}
+                        onChange={(e) => toggleSelected(cabinet.id, e.target.checked)}
+                        aria-label={`Sélectionner ${cabinet.nom_cabinet}`}
+                      />
+                    </td>
                     <td className="px-3 py-2">
                       <div className="font-medium">{cabinet.nom_cabinet}</div>
                       <div className="text-xs text-neutral-6">{cabinet.ville || "—"}</div>
@@ -290,6 +637,13 @@ export function ProspectionPage() {
 
         <CabinetDetail
           cabinet={selected}
+          autoRelances={autoRelances}
+          sendLocked={bulkSend.isPending}
+          onSendFailed={async (message) => {
+            setPageInfo("");
+            setPageError(message);
+            await refresh();
+          }}
           onSaved={async (updated) => {
             if (
               (statut === "email_manquant" || statut === "email_a_verifier" || statut === "pret") &&
@@ -316,6 +670,7 @@ export function ProspectionPage() {
           }}
         />
       ) : null}
+      {renderDialog()}
     </ListPageShell>
   );
 }
@@ -494,15 +849,22 @@ function AddCabinetDialog({
 
 function CabinetDetail({
   cabinet,
+  autoRelances,
+  sendLocked,
+  onSendFailed,
   onSaved,
 }: {
   cabinet: ProspectionCabinet | null;
+  autoRelances: boolean;
+  /** Envoi groupé en cours : la fiche affichée peut être périmée. */
+  sendLocked: boolean;
+  /** Le statut a pu changer (adresse refusée) : la page affiche l'erreur et recharge. */
+  onSendFailed: (message: string) => Promise<void>;
   onSaved: (updated: ProspectionCabinet) => Promise<void>;
 }) {
   const [email, setEmail] = useState("");
   const [notes, setNotes] = useState("");
   const [statut, setStatut] = useState("");
-  const [sendError, setSendError] = useState("");
   const { ask, close, renderDialog } = useConfirmDialog();
 
   useEffect(() => {
@@ -510,13 +872,12 @@ function CabinetDetail({
     setEmail(cabinet.email);
     setNotes(cabinet.notes);
     setStatut(cabinet.statut);
-    setSendError("");
   }, [cabinet]);
 
   const pendingEmail = statut === "email_manquant" || statut === "email_a_verifier";
   const canValidateEmail = pendingEmail && looksLikeEmail(email);
   const canSendFirst = Boolean(cabinet && looksLikeEmail(email) && !cabinet.date_envoi && statut !== "refuse");
-  const cadence = cabinet ? cabinetCadence(cabinet) : null;
+  const cadence = cabinet ? cabinetCadence(cabinet, autoRelances) : null;
   const canForceRelance = Boolean(cabinet && looksLikeEmail(email) && cadence?.kind === "due" && statut !== "refuse");
 
   const previewQuery = useQuery({
@@ -551,18 +912,21 @@ function CabinetDetail({
     },
     onSuccess: (updated) => {
       close();
-      setSendError("");
       setStatut(updated.statut);
       setEmail(updated.email);
       void onSaved(updated);
     },
-    onError: (err: unknown) => setSendError(getErrorMessage(err)),
+    onError: (err: unknown) => {
+      close();
+      void onSendFailed(getErrorMessage(err));
+    },
   });
 
   if (!cabinet) {
     return (
       <div className="rounded-xl border border-dashed border-neutral-4 p-4 text-sm text-neutral-6">
-        Sélectionnez un cabinet. Le premier envoi se fait ici ; les relances J+7 et J+30 partent ensuite automatiquement.
+        Sélectionnez un cabinet. Le premier envoi se fait ici
+        {autoRelances ? " ; les relances J+7 et J+30 partent ensuite automatiquement." : ". Les relances automatiques sont désactivées."}
       </div>
     );
   }
@@ -594,7 +958,7 @@ function CabinetDetail({
             {cabinet.date_relance_1
               ? formatDate(cabinet.date_relance_1)
               : relance1At
-                ? `auto le ${formatDate(relance1At.toISOString())}`
+                ? `${autoRelances ? "auto" : "à envoyer"} le ${formatDate(relance1At.toISOString())}`
                 : "après le premier envoi"}
           </li>
           <li>
@@ -602,7 +966,7 @@ function CabinetDetail({
             {cabinet.date_relance_2
               ? formatDate(cabinet.date_relance_2)
               : relance2At
-                ? `auto le ${formatDate(relance2At.toISOString())}`
+                ? `${autoRelances ? "auto" : "à envoyer"} le ${formatDate(relance2At.toISOString())}`
                 : "après le premier envoi"}
           </li>
         </ul>
@@ -670,11 +1034,11 @@ function CabinetDetail({
           <button
             type="button"
             className="h-9 rounded-lg bg-indigo-700 px-3 text-sm font-medium text-white disabled:opacity-60"
-            disabled={sendMutation.isPending || mutation.isPending}
+            disabled={sendLocked || sendMutation.isPending || mutation.isPending}
             onClick={() =>
               ask({
                 title: "Envoyer le premier contact ?",
-                description: `Un email de partenariat va partir vers ${email.trim()}. Les relances J+7 et J+30 suivront automatiquement.`,
+                description: `Un email de partenariat va partir vers ${email.trim()}.${autoRelances ? " Les relances J+7 et J+30 suivront automatiquement." : ""}`,
                 confirmText: "Envoyer",
                 action: () => sendMutation.mutate(),
               })
@@ -687,14 +1051,18 @@ function CabinetDetail({
           <button
             type="button"
             className="h-9 rounded-lg border border-indigo-200 px-3 text-sm font-medium text-indigo-800 disabled:opacity-60"
-            disabled={sendMutation.isPending || mutation.isPending}
+            disabled={sendLocked || sendMutation.isPending || mutation.isPending}
             onClick={() => sendMutation.mutate()}
           >
             {sendMutation.isPending ? "Envoi…" : "Envoyer la relance maintenant"}
           </button>
         ) : null}
         {cabinet.date_envoi && !canForceRelance && !STOPPED.has(statut) && !cabinet.date_relance_2 ? (
-          <p className="text-xs text-neutral-6">Les relances suivantes partiront automatiquement. Rien à faire ici.</p>
+          <p className="text-xs text-neutral-6">
+            {autoRelances
+              ? "Les relances suivantes partiront automatiquement. Rien à faire ici."
+              : "Relances automatiques désactivées : le bouton d’envoi apparaîtra ici à l’échéance."}
+          </p>
         ) : null}
         {cabinet.date_relance_2 ? (
           <p className="text-xs text-neutral-6">Cadence terminée : plus de relance automatique.</p>
@@ -722,7 +1090,6 @@ function CabinetDetail({
         <p className="text-xs text-amber-800">Indiquez un email valide (ex. contact@cabinet.com) pour débloquer l’envoi.</p>
       ) : null}
       {mutation.isError ? <p className="text-xs text-red-700">Impossible d’enregistrer.</p> : null}
-      {sendError ? <p className="text-xs text-red-700">{sendError}</p> : null}
       {sendMutation.isSuccess ? <p className="text-xs text-emerald-700">Email envoyé. Le statut a été mis à jour.</p> : null}
 
       <div>
